@@ -1954,8 +1954,9 @@ def test_mlp_sigterm_handler_is_not_inherited_by_forked_children():
     import psutil
     import signal
     code = ("import os, sys, time; sys.path.insert(0, %r); import mlp; "
-            "mlp.init(label='forker', checkpoint_dir=%r, offline=True); k = os.fork(); "
-            "k or time.sleep(300); print('ready %%d' %% k, flush=True); time.sleep(300)"
+            "mlp.init(label='forker', checkpoint_dir=%r, offline=True); r, w = os.pipe(); k = os.fork(); "
+            # (Python drops a signal that arrives while the child is still starting: wait until it runs)
+            "k or (os.write(w, b'1'), time.sleep(300)); os.read(r, 1); print('ready %%d' %% k, flush=True); time.sleep(300)"
             % (CLIENT, os.path.join(TMP, "term-fork")))
     p, (kid,) = _child(code, env=dict(os.environ, MLP_URL=U, MLP_OFFLINE="1"))
     kid = int(kid)
