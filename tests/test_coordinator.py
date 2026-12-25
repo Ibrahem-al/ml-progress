@@ -854,6 +854,13 @@ class _Relay(object):
             self.sent.append({"t0": t0, "t1": time.time(), "url": url, "payload": payload})
         return {}
 
+    async def on_the_wire(self, left):
+        """Until only `left` of the delays are unused: the request before them has been built and is being sent."""
+        end = time.time() + 15
+        while len(self.delays) > left and time.time() < end:
+            await asyncio.sleep(0.01)
+        assert len(self.delays) <= left, "nothing was sent"
+
     def docs(self, jid):
         h = self.a.core.job(jid)["token_hash"]
         return [x["payload"]["control"]["jobs"][h] for x in self.sent
@@ -874,7 +881,7 @@ def test_relay_pushes_are_serialized_newest_lands_last():
     async def main():
         c.relay_dirty.add(jid)
         t1 = asyncio.ensure_future(a.relay_push())      # carries desired=running, slow on the wire
-        await asyncio.sleep(0.15)
+        await r.on_the_wire(2)
         c.request_pause(jid, "user")
         t2 = asyncio.ensure_future(a.relay_push())      # carries desired=paused, fast
         await asyncio.gather(t1, t2)
@@ -3308,7 +3315,7 @@ def test_publishes_are_serialized_from_build_to_send():
 
     async def main():
         t1 = asyncio.ensure_future(a.publish_now(manual=True))
-        await asyncio.sleep(0.15)                       # the first one is built and on its way
+        await r.on_the_wire(1)                          # the first one is built and on its way
         a.db.x("DELETE FROM tabs WHERE id=?", (tid,))   # the tab is deleted...
         c.changed()
         t2 = asyncio.ensure_future(a.publish_now(manual=False))   # ...and the next publish (auto, or the button again) starts
