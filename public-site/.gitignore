@@ -1,0 +1,5 @@
+.vercel
+.env*
+node_modules
+# built by `npm run build:public` in web/
+dist/

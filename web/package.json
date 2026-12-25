@@ -1,0 +1,21 @@
+{
+  "name": "ml-progress-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/compress.mjs",
+    "build:public": "VITE_PUBLIC=1 vite build --outDir ../public-site/dist --emptyOutDir",
+    "preview": "vite preview",
+    "check:public": "node scripts/check-public.mjs"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^6.0.7"
+  }
+}

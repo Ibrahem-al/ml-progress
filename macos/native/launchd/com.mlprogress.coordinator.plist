@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- A template: an installer replaces BASE between two @ with the folder of ML Progress (normally .ml-progress in the home folder), and HOME
+     between two @ with the home folder. launchd does not expand ~ or $HOME, so both must be absolute paths. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.mlprogress.coordinator</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@BASE@/native/mlpd</string>
+  </array>
+  <key>WorkingDirectory</key><string>@BASE@</string>
+  <!-- launchd owns the port: mlpd exits when there is nothing to do, and the next connection starts it again -->
+  <key>Sockets</key>
+  <dict>
+    <key>Listener</key>
+    <dict>
+      <key>SockNodeName</key><string>127.0.0.1</string>
+      <key>SockServiceName</key><string>7777</string>
+      <key>SockFamily</key><string>IPv4</string>
+      <key>SockType</key><string>stream</string>
+    </dict>
+  </dict>
+  <!-- at login: jobs that are still running are adopted -->
+  <key>RunAtLoad</key><true/>
+  <!-- started again after a crash, not after an idle exit -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key><false/>
+  </dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <!-- mlpd waits up to 18 s for a notebook that is just being pushed to Kaggle; launchd would kill it after 5 s -->
+  <key>ExitTimeOut</key><integer>22</integer>
+  <!-- the jobs it started keep running when it exits -->
+  <key>AbandonProcessGroup</key><true/>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:@HOME@/.local/bin</string>
+    <!-- inherited by the jobs, as before -->
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+    <!-- the allocator's small mode (mlpd takes these out of the environment of the jobs) -->
+    <key>MallocSpaceEfficient</key><string>1</string>
+    <key>MallocMaxMagazines</key><string>1</string>
+    <key>MallocNanoZone</key><string>0</string>
+  </dict>
+  <key>StandardOutPath</key><string>@BASE@/logs/coordinator.log</string>
+  <key>StandardErrorPath</key><string>@BASE@/logs/coordinator.log</string>
+</dict>
+</plist>

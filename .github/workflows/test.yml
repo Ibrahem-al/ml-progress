@@ -1,0 +1,169 @@
+name: test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # real processes on every system: run, freeze, continue, stop, cap, crash of the coordinator
+  platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        python: ["3.9", "3.13"]
+        exclude:
+          - {os: ubuntu-latest, python: "3.9"}      # (the newest Ubuntu image has no 3.9)
+        include:
+          - {os: ubuntu-22.04, python: "3.9"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          python -m venv venv
+          echo "PY=$([ -d venv/Scripts ] && echo venv/Scripts/python.exe || echo venv/bin/python)" >> "$GITHUB_ENV"
+      - run: $PY -m pip install -q -r requirements.txt
+      - run: $PY tests/test_platform.py
+      - run: $PY client/mlp_selftest.py
+
+  # what a user does: install, use it from a new shell, install again, remove
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Settings of agent programs that are there already
+        run: |
+          mkdir -p ~/.claude ~/.codex ~/.gemini
+          echo '{"model": "x", "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}' > ~/.claude/settings.json
+          echo '# My rules' > ~/.codex/AGENTS.md
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
+          exit $LASTEXITCODE
+      - name: Install (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: ./install.sh
+      - name: Use it from a new PowerShell and cmd, with the PATH a new window would get
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          mlp run --cpu 1 --ram 0.5 --label "First job" --why "Shows that jobs run through the coordinator" -- cmd /c "echo it works & exit 5"
+          if ($LASTEXITCODE -ne 5) { throw "exit code $LASTEXITCODE" }
+          cmd /c "mlp status"
+          if ($LASTEXITCODE -ne 0) { throw "mlp status failed" }
+          mlp run --cpu 1 --ram 0.5 --label "npm version" --why "Shows that .cmd programs are found" -- npm --version
+          if ($LASTEXITCODE -ne 0) { throw "npm.cmd was not run" }
+          mlp screen shot -o "$env:TEMP\shot.png"
+          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' | Select-Object -ExpandProperty MLProgress
+      - name: Use it from a login shell
+        if: runner.os != 'Windows'
+        run: |
+          rc=0; ~/.local/bin/mlp run --cpu 1 --ram 0.5 --label "First job" --why "Shows that jobs run through the coordinator" -- sh -c 'echo it works; exit 5' || rc=$?
+          test $rc = 5
+          ~/.local/bin/mlp status
+      - name: The session hook, as Claude Code runs it
+        run: |
+          cat ~/.claude/settings.json
+          python3 -c "import json, os; print(json.load(open(os.path.expanduser('~/.claude/settings.json')))['hooks']['SessionStart'][-1]['hooks'][0]['command'])" > hook.txt || \
+            python -c "import json, os; print(json.load(open(os.path.expanduser('~/.claude/settings.json')))['hooks']['SessionStart'][-1]['hooks'][0]['command'])" > hook.txt
+          bash -c "$(tr -d '\r' < hook.txt)" | grep additionalContext
+      - name: Install once more over it, then remove it
+        run: |
+          P=$(command -v python3 || command -v python)
+          "$P" install.py
+          test "$(grep -c 'ctl.py hook' ~/.claude/settings.json)" = 1
+          "$P" install.py uninstall
+          test ! -e ~/.ml-progress/coordinator
+          test ! -e ~/.ml-progress/venv
+          test ! -e ~/.claude/skills/ml-progress
+          ! grep -q ml-progress ~/.claude/settings.json ~/.codex/AGENTS.md
+          grep -q 'echo hi' ~/.claude/settings.json
+          grep -q 'My rules' ~/.codex/AGENTS.md
+      - name: The history is left; install again after a first try without internet, then remove all of it
+        run: |
+          P=$(command -v python3 || command -v python)
+          test -e ~/.ml-progress/state.db
+          "$P" install.py uninstall --purge || true
+          rm -rf ~/.ml-progress
+          ! PIP_INDEX_URL=http://127.0.0.1:9/ PIP_RETRIES=0 "$P" install.py > first.txt 2>&1
+          grep 'Not installed' first.txt
+          "$P" install.py
+          "$P" ~/.ml-progress/install.py uninstall --purge
+          test ! -e ~/.ml-progress
+      - name: A user name with a space and an umlaut (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $h = "C:\Users\J$([char]0xF6)rg Test"
+          New-Item -ItemType Directory "$h\.claude" | Out-Null
+          $env:USERPROFILE = $h; $env:MLP_PORT = '7790'; $env:MLP_HOME = "$h\data"; $env:MLP_URL = 'http://127.0.0.1:7790'
+          python install.py --no-autostart --no-path
+          if ($LASTEXITCODE -ne 0) { throw 'not installed' }
+          & "$h\.ml-progress\cmd\mlp.exe" run --cpu 1 --ram 0.5 --label "First job" --why "Shows that jobs run through the coordinator" -- cmd /c "exit 5"
+          if ($LASTEXITCODE -ne 5) { throw "exit code $LASTEXITCODE" }
+          $hook = (Get-Content -Raw -Encoding UTF8 "$h\.claude\settings.json" | ConvertFrom-Json).hooks.SessionStart[0].hooks[0].command
+          $hook
+          foreach ($out in (powershell -NoProfile -Command $hook), (cmd /c $hook), (& 'C:\Program Files\Git\bin\bash.exe' -c $hook)) {
+            if ("$out" -notmatch 'additionalContext') { throw "the hook said: $out" }
+          }
+          python install.py --no-autostart --no-path
+          python install.py uninstall --purge
+          if ($LASTEXITCODE -ne 0) { throw 'not removed' }
+          if (Select-String -Quiet 'ctl.py' "$h\.claude\settings.json") { throw 'the hook is still there' }
+      - name: Log
+        if: failure()
+        run: tail -100 ~/.ml-progress/logs/coordinator.log || true
+
+  suites:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m venv venv && venv/bin/python -m pip install -q -r requirements.txt -r tests/requirements.txt
+      - run: venv/bin/python tests/run_all.py --jobs 4
+
+  mac-native:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: ./install.sh --native
+      - run: ~/.local/bin/mlp doctor
+      - run: test -x ~/.ml-progress/native/mlpd && pgrep -lf native/mlpd
+
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: cd web && npm ci && npm run build && npm run build:public && npm run check:public

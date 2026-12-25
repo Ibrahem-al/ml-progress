@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>ML Progress</title>
+    <script>
+      /* Appearance before the first paint, so there is no flash. ?theme=dark|light forces it (screenshots, stores
+         nothing); else the stored choice (localStorage mlp-theme); else the system setting. src/theme.js keeps it live. */
+      (function () {
+        var d = document.documentElement, t = null, s = null;
+        try { var m = /[?&]theme=(dark|light)(?:&|$)/.exec(location.search); if (m) t = m[1]; } catch (e) {}
+        if (!t) { try { s = localStorage.getItem('mlp-theme'); } catch (e) {} if (s === 'light' || s === 'dark') t = s; }
+        if (!t) { try { t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; } catch (e) { t = 'light'; } }
+        d.setAttribute('data-theme', t);
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-C-brPk46.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CbcCJJ-q.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
