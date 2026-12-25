@@ -368,6 +368,21 @@ class TestRunExplanationsAndCleanup(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.coord.posts("/jobs")[0][1]["label_from_explanation"])
 
+    def test_a_semicolon_in_the_purpose_is_punctuation_and_a_command_list_is_not(self):
+        agent = {"CLAUDECODE": "1"}
+        for why in ("Runs the compress check; today a 5 second sleep stands in for the 4-core, 2 minute job",
+                    "Builds the site; make sure it is fresh before the release"):
+            r = run_cli(self.coord.url, ["run", "--label", "Stand-in job", "--why", why, "--", "true"], agent)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual([b for p, b in self.coord.posts("/jobs") if p == "/jobs"][-1]["explanation"], why)
+        n = len(self.coord.posts("/jobs"))
+        for why in ("cd web; npm ci", "npm ci; npm run build", "Builds it; python train.py", "sleep 5; echo done",
+                    "for f in x; do convert f; done"):
+            r = run_cli(self.coord.url, ["run", "--label", "Stand-in job", "--why", why, "--", "true"], agent)
+            self.assertEqual(r.returncode, 2, why)
+            self.assertIn("not accepted", r.stderr)
+        self.assertEqual(len(self.coord.posts("/jobs")), n)
+
     def test_02_meaningful_label_only_preserved_without_nudge(self):
         r = run_cli(self.coord.url, [
             "run", "--label", "Build dashboard frontend bundle",

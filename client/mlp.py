@@ -291,7 +291,8 @@ _WIN_DRIVE = r"(?<![A-Za-z0-9/])[A-Za-z]:(?:\\{1,2}|/(?!/))(?=[^\s\\/'\"),;])"
 _QPATH_RE = re.compile(r"""(["'])(?:%s|%s)(?:(?!\1)[^\n])*\1""" % (_PATH_ROOTS, _WIN_DRIVE))
 _PATH_RE = re.compile(r"(?:^|(?<=[\s(\"'=:,]))(?:%s(?:\\ |[^\s'\"),;])*)" % _PATH_ROOTS)
 _WPATH_RE = re.compile(r"(?:^|(?<=[\s(\"'=:,]))(?:%s[^\s'\"),;]*)" % _WIN_DRIVE, re.I)
-_SHELL_OPS_RE = re.compile(r"(?:&&|\|\||;\s|\s\|\s|\$\(|`|2>&1|>>|>/|\s<\s)")
+_SHELL_OPS_RE = re.compile(r"(?:&&|\|\||\s\|\s|\$\(|`|2>&1|>>|>/|\s<\s)")
+_SHELL_WORD_RE = re.compile(r"^(?:cd|export|source|mkdir|rm|cp|mv|echo|sleep)\s|^(?:done|fi)$")
 _CLI_BIN_RE = re.compile(
     r"^(?:python(?:\d+(?:\.\d+)?)?|pytest|bash|sh|zsh|fish|node|npm|npx|pnpm|yarn|uv|pip3?|cargo|rustc|"
     r"go|make|cmake|xcodebuild|swift|curl|wget|ffmpeg|ffprobe|blender|git|docker|kubectl|ssh|scp|rsync|"
@@ -380,6 +381,10 @@ def _looks_like_raw_cmd(raw):
         return True
     if _SHELL_OPS_RE.search(s):
         return True
+    parts = [p for p in re.split(r";\s+", s) if p]
+    if len(parts) > 1 and (any(_SHELL_WORD_RE.match(p) or _looks_like_raw_cmd(p) for p in parts)
+                           or all(_CLI_BIN_RE.match(p) for p in parts)):
+        return True                                       # (a semicolon alone is just punctuation)
     if _FLAG_ASSIGN_RE.search(s):
         return True
     if len(_FLAG_TOKEN_RE.findall(s)) >= 2:

@@ -6,8 +6,8 @@ Two tasks are described here: **setting ML Progress up** on somebody's computer,
 
 Everything is for the current user, without administrator rights. Do these steps in order and do not improvise around a failure: read the message, it names the cause.
 
-1. **Get the repository**, if you do not have it: `git clone https://github.com/Ibrahem-al/ml-progress` (without git: download and unpack `https://github.com/Ibrahem-al/ml-progress/archive/refs/heads/main.zip`).
-2. **Look first:** `python3 install.py --dry-run` (Windows: `py -3 install.py --dry-run`; without any Python there, go on to step 3) prints what would be changed. Tell the user in a sentence or two what that is: a program in `~/.ml-progress`, started at login, and a hook, a skill or rules for the agent programs they have.
+1. **Get the repository**, if you do not have it: `git clone https://github.com/Ibrahem-al/ml-progress` into any folder (it is copied from there and can be deleted after step 7; without git: download and unpack `https://github.com/Ibrahem-al/ml-progress/archive/refs/heads/main.zip`).
+2. **Look first:** `python3 install.py --dry-run` (Windows: `py -3 install.py --dry-run`; without any Python there, go on to step 3) prints what would be changed. Tell the user in a sentence or two what that is: a program in `~/.ml-progress`, started at login, and a hook, a skill or rules for the agent programs they have. Text that is already in their files stays: the rules are added below it, and a copy of each file is saved next to it first (`*.before-ml-progress-<date>`).
    - "holds an installation this program did not make": stop and ask the user before you use `--force`.
    - "port 7777 is used by another program": find out which one, tell the user, do not end it yourself.
 3. **Install:**
@@ -22,8 +22,9 @@ Everything is for the current user, without administrator rights. Do these steps
    mlp status
    ```
    On Windows write `py -3` or `python` for `python3`. If a new shell still does not find `mlp`, use the full path: `~/.local/bin/mlp`, Windows `%USERPROFILE%\.ml-progress\cmd\mlp.exe`.
-6. **Your own rules.** Claude Code, Codex and Gemini CLI are set up by the installer if they were there. If you are another agent, put the text of `~/.ml-progress/rules/AGENT-RULES.md` into your global instructions file, after asking the user. From now on wrap heavy commands in `mlp run` yourself: read `~/.ml-progress/skill/ml-progress/SKILL.md`.
-7. **Tell the user:** it is running, the dashboard is at `http://127.0.0.1:7777`, agent sessions that were open must be restarted to learn about it, and `install.py uninstall` takes it out again.
+   `mlp status` lists what runs now, so a job that has ended is not in it (`Active jobs: none`); finished ones are on the dashboard. `CPU cap: off | active=False | duty=100%` means that nothing is slowed down.
+6. **Your own rules.** Claude Code, Codex and Gemini CLI are set up by the installer if they were there; programs that run one of these inside (such as T3 Code) need nothing more. If you are another agent, put the text of `~/.ml-progress/rules/AGENT-RULES.md` into your global instructions file, after asking the user. From now on wrap heavy commands in `mlp run` yourself: read `~/.ml-progress/skill/ml-progress/SKILL.md`.
+7. **Tell the user:** it is running, the dashboard is at `http://127.0.0.1:7777`, agent sessions that were open must be restarted to learn about it, and how to take it out again (below).
 
 ### Codex
 
@@ -40,7 +41,7 @@ Codex runs commands in a sandbox without network access by default, and that als
 
 Useful settings to offer, not to change unasked: how much memory always stays free (`ram_headroom_gb`), a CPU cap, and which places ML may run in. They are on the dashboard under Settings.
 
-**Update:** get the new version, run the installer again. **Remove:** `install.py uninstall` (`--purge` also removes the history: ask first).
+**Update:** get the new version, run the installer again. **Remove:** `python3 ~/.ml-progress/install.py uninstall`, on Windows `py -3 "$HOME\.ml-progress\install.py" uninstall` in PowerShell (`--purge` also removes the history: ask first).
 
 Do not deploy `public-site/` or publish anything unless the user asks for a public page.
 
