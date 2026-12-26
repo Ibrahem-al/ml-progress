@@ -5031,56 +5031,75 @@ def test_a_changed_control_doc_goes_to_the_relay_at_once():
         r.close()
         a.RELAY_PUSH_RETRY_S = retry_s
         a._relay.pop("push_failed", None)
-        a._relay["push_failures"] = 0
         c.cancel(jid)
 
 
-def test_relay_push_and_drain_backoff_caps_and_resets():
-    # Consecutive relay failures must back off exponentially up to 5 min (stopping retry storms
-    # against a 500ing relay), and reset immediately on the first success.
+def test_a_relay_that_fails_is_asked_less_often_but_a_press_goes_out_at_once():
     a = app_mod()
     c = a.core
-    jid = c.create_job({"backend": "colab", "label": "relay-backoff"})["job_id"]
+    jid = c.create_job({"backend": "colab", "label": "relay-outage"})["job_id"]
     r = _Relay(a)
-    saved = (a.RELAY_PUSH_RETRY_S, a.RELAY_PUSH_RETRY_MAX_S, a.RELAY_DRAIN_EVERY_S, a.RELAY_DRAIN_RETRY_MAX_S)
+    calls, real = [], time.monotonic
+    clock = {"skip": 0.0}
+
+    def down(*x, **k):
+        calls.append(a.time.monotonic())
+        raise OSError("HTTP 500")
+
+    class Clock(object):        # app.py's clock, which the test can move forward
+        monotonic = staticmethod(lambda: real() + clock["skip"])
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    async def tries(n):
+        end = real() + 5
+        while len(calls) < n and real() < end:
+            await asyncio.sleep(0.02)
+        return len(calls)
+
+    async def main():
+        loop = asyncio.ensure_future(a.loop_relay())
+        try:
+            assert await tries(1) == 1
+            for i, wait in enumerate((5, 10, 20, 30, 30)):
+                clock["skip"] += wait - 2                       # not yet
+                await asyncio.sleep(0.8)
+                assert len(calls) == i + 1, "asked again within %d s: %d tries" % (wait - 1, len(calls))
+                clock["skip"] += 2
+                assert await tries(i + 2) == i + 2, "not asked again after %d s" % wait
+            # Cancel, right after a failed try and while the relay is still down: tried at once...
+            n, t0 = len(calls), real()
+            c.cancel(jid)
+            assert await tries(n + 1) == n + 1 and real() - t0 < 2, "a Cancel waited for the next try"
+            # ...and again after 5 s, not 30; by then the relay is back
+            a.http_json = r.http
+            clock["skip"] += 5
+            end = real() + 5
+            while not r.docs(jid) and real() < end:
+                await asyncio.sleep(0.02)
+            assert r.docs(jid) and r.docs(jid)[-1]["cancel"], "the Cancel did not reach the relay"
+            assert a._relay["push_failures"] == 0 and not a._relay_push_waits()
+            # what is no command (a job's progress) does not cut the wait short
+            a.http_json = down
+            a._relay_push_failed()
+            n = len(calls)
+            c.relay_dirty.add(jid)
+            await asyncio.sleep(0.8)
+            assert len(calls) == n, "a push without a command did not wait"
+        finally:
+            loop.cancel()
     a._relay.pop("push_failed", None)
     a._relay["push_failures"] = 0
-    a._relay["drain_failures"] = 0
+    c.relay_dirty.intersection_update({jid})
+    a.http_json, a.time = down, Clock()
     try:
-        assert not a._relay_push_backing_off()
-        a.http_json = lambda *x, **k: (_ for _ in ()).throw(OSError("HTTP 500"))
-        waits = []
-        for _ in range(8):
-            c.relay_dirty.add(jid)
-            assert _run(a.relay_push()) is False
-            waits.append(a._relay_push_wait_s())
-        assert waits == [5, 10, 20, 40, 80, 160, 300, 300], waits
-        assert a._relay_push_backing_off()
-
-        # First success resets backoff immediately.
-        a.http_json = r.http
-        c.relay_dirty.add(jid)
-        assert _run(a.relay_push()) is True
-        assert a._relay["push_failures"] == 0
-        assert not a._relay_push_backing_off()
-
-        # Drain backoff also doubles (60 -> 120 -> 240 -> 300) and resets on success.
-        a.http_json = lambda *x, **k: (_ for _ in ()).throw(OSError("HTTP 500"))
-        drain_waits = []
-        for _ in range(4):
-            _run(a.relay_drain())
-            drain_waits.append(a._relay_drain_interval_s())
-        assert drain_waits == [120, 240, 300, 300], drain_waits
-        a.http_json = r.http
-        _run(a.relay_drain())
-        assert a._relay["drain_failures"] == 0
-        assert a._relay_drain_interval_s() == 60
+        _run(main())
     finally:
+        a.time = time
         r.close()
-        a.RELAY_PUSH_RETRY_S, a.RELAY_PUSH_RETRY_MAX_S, a.RELAY_DRAIN_EVERY_S, a.RELAY_DRAIN_RETRY_MAX_S = saved
         a._relay.pop("push_failed", None)
         a._relay["push_failures"] = 0
-        a._relay["drain_failures"] = 0
         c.cancel(jid)
 
 
