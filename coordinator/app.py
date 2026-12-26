@@ -765,9 +765,39 @@ async def r_preview():
 
 
 # --------------------------------------------------------------------------- control relay sync (cloud jobs)
-_relay = {"last_mac_push": 0, "last_drain": 0, "last_full": time.time()}
+_relay = {"last_mac_push": 0, "last_drain": 0, "last_full": time.time(), "push_failures": 0, "drain_failures": 0}
 _relay_lock = threading.Lock()      # one control push at a time (held in the worker thread)
 RELAY_REFRESH_S = 12 * 3600         # control docs expire at the relay after 30 days: re-push them
+RELAY_PUSH_RETRY_MAX_S = 300        # cap exponential backoff at 5 min on sustained relay push failures
+RELAY_DRAIN_EVERY_S = 60            # normal drain cadence while a cloud job is live
+RELAY_DRAIN_RETRY_MAX_S = 300       # cap exponential backoff at 5 min on sustained relay drain failures
+
+
+def _relay_push_wait_s():
+    n = max(1, int(_relay.get("push_failures") or 1))
+    return min(RELAY_PUSH_RETRY_MAX_S, RELAY_PUSH_RETRY_S * (2 ** min(n - 1, 6)))
+
+
+def _relay_push_backing_off():
+    failed_at = _relay.get("push_failed")
+    if failed_at is None:
+        return False
+    return time.monotonic() - failed_at < _relay_push_wait_s()
+
+
+def _relay_record_push_failure():
+    _relay["push_failed"] = time.monotonic()
+    _relay["push_failures"] = int(_relay.get("push_failures") or 0) + 1
+
+
+def _relay_record_push_ok():
+    _relay.pop("push_failed", None)
+    _relay["push_failures"] = 0
+
+
+def _relay_drain_interval_s():
+    n = max(0, int(_relay.get("drain_failures") or 0))
+    return min(RELAY_DRAIN_RETRY_MAX_S, RELAY_DRAIN_EVERY_S * (2 ** min(n, 4)))
 
 
 FINAL_DRAIN_S = 7 * 86400          # the relay's lists expire after this (LIST_TTL): a final drain is not waited for longer
@@ -820,10 +850,11 @@ def _relay_push_blocking(url, token, force_mac):
             http_json("POST", url + "/api/snapshot", payload, token)
             if "mac" in payload["control"]:
                 _relay["last_mac_push"] = time.time()
+            _relay_record_push_ok()
             return True
         except Exception as e:  # noqa
             core.relay_dirty.update(dirty)      # push again later
-            _relay["push_failed"] = time.monotonic()
+            _relay_record_push_failure()
             LOG.warning("relay push failed: %s", relay_error(e))
             return False
 
@@ -843,7 +874,7 @@ async def relay_push(force_mac=False):
         return True
     token = await asyncio.to_thread(get_token)
     if not token:
-        _relay["push_failed"] = time.monotonic()
+        _relay_record_push_failure()
         return False
     return await asyncio.to_thread(_relay_push_blocking, url, token, force_mac) is not False
 
@@ -877,7 +908,7 @@ async def relay_drain():
     hashes = sorted(by_hash)
     k = _relay.get("drain_from", 0) % max(1, len(hashes))      # where the last round had to stop (0: it finished)
     hashes = hashes[k:] + hashes[:k]
-    start, complete, t0 = 0, False, time.monotonic()
+    start, complete, t0, failed_http = 0, False, time.monotonic(), False
     whole = True        # no page of this round said that the relay could not read a job's buffer (`failed`)
     had = set()         # jobs for which this round fetched anything (a finished one is drained again next round)
     for _page in range(DRAIN_MAX_PAGES):
@@ -887,6 +918,7 @@ async def relay_drain():
             res = await asyncio.to_thread(http_json, "POST", url + "/api/progress-drain",
                                           {"jobs": hashes, "max_bytes": DRAIN_MAX_BYTES, "start": start}, token)
         except Exception as e:  # noqa
+            failed_http = True
             LOG.warning("relay drain failed: %s", relay_error(e))
             break
         if not isinstance(res, dict):
@@ -916,6 +948,7 @@ async def relay_drain():
             try:
                 await asyncio.to_thread(http_json, "POST", url + "/api/progress-drain", {"ack": acks}, token)
             except Exception as e:  # noqa
+                failed_http = True
                 LOG.warning("relay drain: acknowledgement failed (the items come again and are skipped): %s", relay_error(e))
                 break
         nxt = res.get("next")
@@ -926,6 +959,7 @@ async def relay_drain():
                 (nxt <= start and not acks):
             break                   # an answer that makes no sense, a failed job, or no way forward
         start = nxt
+    _relay["drain_failures"] = int(_relay.get("drain_failures") or 0) + 1 if failed_http else 0
     _relay["drain_from"] = 0 if complete else (k + start) % max(1, len(hashes))
     core.drain_pass(complete, jobs=list(by_hash.values()))      # (the jobs this pass asked the relay about)
     if complete:
@@ -1009,7 +1043,7 @@ async def loop_relay():
     and so does trying again after a push that could not be made (no token, relay unreachable)."""
     while True:
         await asyncio.sleep(RELAY_PUSH_EVERY_S)
-        if not core.relay_dirty or time.monotonic() - _relay.get("push_failed", -1e9) < RELAY_PUSH_RETRY_S:
+        if not core.relay_dirty or _relay_push_backing_off():
             continue
         try:
             ok = await relay_push()
@@ -1017,13 +1051,14 @@ async def loop_relay():
             LOG.exception("relay loop")
             ok = False
         if not ok:      # (no relay configured: nothing is ever pushed, and nothing needs looking at twice a second)
-            await asyncio.sleep(RELAY_PUSH_RETRY_S)
+            await asyncio.sleep(min(_relay_push_wait_s(), RELAY_PUSH_RETRY_S))
 
 
 async def loop_slow():
     """Relay 'Mac seen' heartbeat and refresh (control docs of changed jobs go out from loop_relay),
-    progress drain (60 s, only with live cloud jobs), Kaggle relaunches, hourly housekeeping. Nothing
-    here publishes a snapshot: that happens only when Publish is pressed (POST /publish)."""
+    progress drain (60 s, only with live cloud jobs, backing off on consecutive failures), Kaggle
+    relaunches, hourly housekeeping. Nothing here publishes a snapshot: that happens only when Publish
+    is pressed (POST /publish)."""
     while True:
         await asyncio.sleep(5)
         try:
@@ -1031,8 +1066,9 @@ async def loop_slow():
         except Exception:
             LOG.exception("housekeeping")
         try:
-            await relay_push()
-            if time.time() - _relay["last_drain"] >= 60:
+            if not _relay_push_backing_off():
+                await relay_push()
+            if time.time() - _relay["last_drain"] >= _relay_drain_interval_s():
                 _relay["last_drain"] = time.time()
                 await relay_drain()
             kaggle_dispatch()

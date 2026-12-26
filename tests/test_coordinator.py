@@ -5031,6 +5031,56 @@ def test_a_changed_control_doc_goes_to_the_relay_at_once():
         r.close()
         a.RELAY_PUSH_RETRY_S = retry_s
         a._relay.pop("push_failed", None)
+        a._relay["push_failures"] = 0
+        c.cancel(jid)
+
+
+def test_relay_push_and_drain_backoff_caps_and_resets():
+    # Consecutive relay failures must back off exponentially up to 5 min (stopping retry storms
+    # against a 500ing relay), and reset immediately on the first success.
+    a = app_mod()
+    c = a.core
+    jid = c.create_job({"backend": "colab", "label": "relay-backoff"})["job_id"]
+    r = _Relay(a)
+    saved = (a.RELAY_PUSH_RETRY_S, a.RELAY_PUSH_RETRY_MAX_S, a.RELAY_DRAIN_EVERY_S, a.RELAY_DRAIN_RETRY_MAX_S)
+    a._relay.pop("push_failed", None)
+    a._relay["push_failures"] = 0
+    a._relay["drain_failures"] = 0
+    try:
+        assert not a._relay_push_backing_off()
+        a.http_json = lambda *x, **k: (_ for _ in ()).throw(OSError("HTTP 500"))
+        waits = []
+        for _ in range(8):
+            c.relay_dirty.add(jid)
+            assert _run(a.relay_push()) is False
+            waits.append(a._relay_push_wait_s())
+        assert waits == [5, 10, 20, 40, 80, 160, 300, 300], waits
+        assert a._relay_push_backing_off()
+
+        # First success resets backoff immediately.
+        a.http_json = r.http
+        c.relay_dirty.add(jid)
+        assert _run(a.relay_push()) is True
+        assert a._relay["push_failures"] == 0
+        assert not a._relay_push_backing_off()
+
+        # Drain backoff also doubles (60 -> 120 -> 240 -> 300) and resets on success.
+        a.http_json = lambda *x, **k: (_ for _ in ()).throw(OSError("HTTP 500"))
+        drain_waits = []
+        for _ in range(4):
+            _run(a.relay_drain())
+            drain_waits.append(a._relay_drain_interval_s())
+        assert drain_waits == [120, 240, 300, 300], drain_waits
+        a.http_json = r.http
+        _run(a.relay_drain())
+        assert a._relay["drain_failures"] == 0
+        assert a._relay_drain_interval_s() == 60
+    finally:
+        r.close()
+        a.RELAY_PUSH_RETRY_S, a.RELAY_PUSH_RETRY_MAX_S, a.RELAY_DRAIN_EVERY_S, a.RELAY_DRAIN_RETRY_MAX_S = saved
+        a._relay.pop("push_failed", None)
+        a._relay["push_failures"] = 0
+        a._relay["drain_failures"] = 0
         c.cancel(jid)
 
 
