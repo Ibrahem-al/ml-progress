@@ -5034,6 +5034,75 @@ def test_a_changed_control_doc_goes_to_the_relay_at_once():
         c.cancel(jid)
 
 
+def test_a_relay_that_fails_is_asked_less_often_but_a_press_goes_out_at_once():
+    a = app_mod()
+    c = a.core
+    jid = c.create_job({"backend": "colab", "label": "relay-outage"})["job_id"]
+    r = _Relay(a)
+    calls, real = [], time.monotonic
+    clock = {"skip": 0.0}
+
+    def down(*x, **k):
+        calls.append(a.time.monotonic())
+        raise OSError("HTTP 500")
+
+    class Clock(object):        # app.py's clock, which the test can move forward
+        monotonic = staticmethod(lambda: real() + clock["skip"])
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    async def tries(n):
+        end = real() + 5
+        while len(calls) < n and real() < end:
+            await asyncio.sleep(0.02)
+        return len(calls)
+
+    async def main():
+        loop = asyncio.ensure_future(a.loop_relay())
+        try:
+            assert await tries(1) == 1
+            for i, wait in enumerate((5, 10, 20, 30, 30)):
+                clock["skip"] += wait - 2                       # not yet
+                await asyncio.sleep(0.8)
+                assert len(calls) == i + 1, "asked again within %d s: %d tries" % (wait - 1, len(calls))
+                clock["skip"] += 2
+                assert await tries(i + 2) == i + 2, "not asked again after %d s" % wait
+            # Cancel, right after a failed try and while the relay is still down: tried at once...
+            n, t0 = len(calls), real()
+            c.cancel(jid)
+            assert await tries(n + 1) == n + 1 and real() - t0 < 2, "a Cancel waited for the next try"
+            # ...and again after 5 s, not 30; by then the relay is back
+            a.http_json = r.http
+            clock["skip"] += 5
+            end = real() + 5
+            while not r.docs(jid) and real() < end:
+                await asyncio.sleep(0.02)
+            assert r.docs(jid) and r.docs(jid)[-1]["cancel"], "the Cancel did not reach the relay"
+            assert a._relay["push_failures"] == 0 and not a._relay_push_waits()
+            # what is no command (a job's progress) does not cut the wait short
+            a.http_json = down
+            a._relay_push_failed()
+            n = len(calls)
+            c.relay_dirty.add(jid)
+            await asyncio.sleep(0.8)
+            assert len(calls) == n, "a push without a command did not wait"
+        finally:
+            loop.cancel()
+    a._relay.pop("push_failed", None)
+    a._relay["push_failures"] = 0
+    c.relay_dirty.intersection_update({jid})
+    a.http_json, a.time = down, Clock()
+    try:
+        _run(main())
+    finally:
+        a.time = time
+        r.close()
+        a._relay.pop("push_failed", None)
+        a._relay["push_failures"] = 0
+        c.cancel(jid)
+
+
 # ---------------------------------------------------------------------------- pid-less jobs of quiet sessions
 def _stale(c, sid, hours=1.0):
     """The session stopped sending heartbeats `hours` ago (reap has marked it stale)."""

@@ -765,12 +765,26 @@ async def r_preview():
 
 
 # --------------------------------------------------------------------------- control relay sync (cloud jobs)
-_relay = {"last_mac_push": 0, "last_drain": 0, "last_full": time.time()}
+_relay = {"last_mac_push": 0, "last_drain": 0, "last_full": time.time(), "push_failures": 0}
 _relay_lock = threading.Lock()      # one control push at a time (held in the worker thread)
 RELAY_REFRESH_S = 12 * 3600         # control docs expire at the relay after 30 days: re-push them
 
 
 FINAL_DRAIN_S = 7 * 86400          # the relay's lists expire after this (LIST_TTL): a final drain is not waited for longer
+
+
+def _relay_push_failed():
+    _relay["push_failed"] = time.monotonic()
+    _relay["push_failures"] += 1
+
+
+def _relay_push_waits():
+    """A push could not be made a moment ago: the next try is 5 s after the first failure, and twice as long
+    after each further one, up to RELAY_PUSH_RETRY_MAX_S. (A relay that answered every push with an error
+    used to be asked again every 5 s for as long as that lasted: 34,000 failed requests in December 2026.)"""
+    n = _relay["push_failures"]
+    wait = min(RELAY_PUSH_RETRY_MAX_S, RELAY_PUSH_RETRY_S * 2 ** min(n - 1, 10)) if n else 0
+    return time.monotonic() - _relay.get("push_failed", -1e9) < wait
 
 
 def cloud_jobs_live():
@@ -820,10 +834,11 @@ def _relay_push_blocking(url, token, force_mac):
             http_json("POST", url + "/api/snapshot", payload, token)
             if "mac" in payload["control"]:
                 _relay["last_mac_push"] = time.time()
+            _relay["push_failures"] = 0
             return True
         except Exception as e:  # noqa
             core.relay_dirty.update(dirty)      # push again later
-            _relay["push_failed"] = time.monotonic()
+            _relay_push_failed()
             LOG.warning("relay push failed: %s", relay_error(e))
             return False
 
@@ -843,7 +858,7 @@ async def relay_push(force_mac=False):
         return True
     token = await asyncio.to_thread(get_token)
     if not token:
-        _relay["push_failed"] = time.monotonic()
+        _relay_push_failed()
         return False
     return await asyncio.to_thread(_relay_push_blocking, url, token, force_mac) is not False
 
@@ -996,7 +1011,11 @@ async def loop_broadcast():
 
 
 RELAY_PUSH_EVERY_S = 0.5     # how soon a changed control doc goes to the relay
-RELAY_PUSH_RETRY_S = 5       # ...and how long to wait after a push that could not be made
+RELAY_PUSH_RETRY_S = 5       # ...and how long to wait after a push that could not be made: doubled after each
+                             # further failure, up to this. (Not longer: a notebook that needs the Mac pauses itself
+                             # when it reads a 'Mac seen' older than 180 s, and that is what the relay holds after an
+                             # outage until the first push gets through.)
+RELAY_PUSH_RETRY_MAX_S = 30
 
 
 async def loop_relay():
@@ -1006,17 +1025,23 @@ async def loop_relay():
     In that time the relay still handed out the old control doc: a notebook relaunched right after
     Resume read "paused" and held (and, with a short keep-warm time, released its runtime again). Only
     marked jobs are pushed here; the 'Mac seen' heartbeat and the 12 h refresh stay with the slow loop,
-    and so does trying again after a push that could not be made (no token, relay unreachable)."""
+    and so does trying again after a push that could not be made (no token, relay unreachable). A new
+    command (core.relay_command: Pause, Resume, Cancel, ...) does not wait for that: it is tried at once,
+    and the waits between tries start again from the shortest."""
     while True:
         await asyncio.sleep(RELAY_PUSH_EVERY_S)
-        if not core.relay_dirty or time.monotonic() - _relay.get("push_failed", -1e9) < RELAY_PUSH_RETRY_S:
+        if core.relay_command:
+            core.relay_command = False
+            _relay["push_failures"] = 0
+        if not core.relay_dirty or _relay_push_waits():
             continue
         try:
             ok = await relay_push()
         except Exception:
             LOG.exception("relay loop")
             ok = False
-        if not ok:      # (no relay configured: nothing is ever pushed, and nothing needs looking at twice a second)
+        if not ok and not _relay["push_failures"]:
+            # (no relay configured: nothing is ever pushed, and nothing needs looking at twice a second)
             await asyncio.sleep(RELAY_PUSH_RETRY_S)
 
 
@@ -1031,7 +1056,8 @@ async def loop_slow():
         except Exception:
             LOG.exception("housekeeping")
         try:
-            await relay_push()
+            if not _relay_push_waits():
+                await relay_push()
             if time.time() - _relay["last_drain"] >= 60:
                 _relay["last_drain"] = time.time()
                 await relay_drain()

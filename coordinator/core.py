@@ -110,6 +110,8 @@ JOB_ALIVE_S = 120                    # a job that reported this recently keeps i
 SILENT_S = 600                       # a job that should be reporting and has said nothing for this long is taken to be gone
 DRAIN_FRESH_S = 300                  # ...for a cloud job only while the last relay drain that covered it is no older than this
 KAGGLE_FIRST_REPORT_S = 1800         # ...but a Kaggle notebook that was just re-pushed gets this long for its first report
+# columns of a job that tell its notebook what to do (relay_control_doc): a change goes to the relay without waiting
+RELAY_COMMANDS = ("desired", "cancel_requested", "stop_after_epoch", "exit_after_save", "fresh_start", "accept_older")
 CONFIRM_STOPPED = "confirm the old run has stopped"             # jobs.reason: Resume asked for once more (request_resume)
 NO_CHECKPOINT = "no checkpoint found; press Resume to start fresh"   # jobs.reason: a relaunch that found nothing to restore
 # jobs.reason: a relaunch that resumed far behind the last known step (step X of Y, minutes of work lost)
@@ -917,6 +919,7 @@ class Core:
         self.started_at = now()
         self.dirty = True              # state changed -> SSE broadcast
         self.relay_dirty = set()       # cloud job ids whose control doc must be pushed
+        self.relay_command = False     # one of them carries a new command: pushed without waiting (app.loop_relay)
         self.mac_awake = True
         self._asleep_mono = oslayer.awake_clock()    # when mac_awake last became false (see check_awake)
         self.last_wake_at = db.kv_get("last_wake_at", 0) or 0
@@ -1168,6 +1171,7 @@ class Core:
         if "pause_cloud_on_sleep" in new or "keep_warm_minutes" in new:
             for j in self.active_jobs(cloud=True):
                 self.relay_dirty.add(j["id"])
+                self.relay_command = True
         # (the fan limit and the caps are local matters: their line never reaches the public site)
         for private, keys in ((False, sorted(set(new) - LOCAL_SETTINGS)), (True, sorted(set(new) & LOCAL_SETTINGS))):
             if keys:
@@ -1687,6 +1691,7 @@ class Core:
             "last_progress_at": now(), "source": src(b.get("source")), "private": bool(b.get("private"))})
         if token:
             self.relay_dirty.add(jid)
+            self.relay_command = True
         if is_pgid:
             self.groups[jid] = {"pgid": pid, "started": started, "child": None, "adopted": True}
         elif is_self and started is not None:
@@ -1758,6 +1763,8 @@ class Core:
         nj = self.job(j["id"])
         if nj["backend"] != "mac":
             self.relay_dirty.add(nj["id"])
+            if any((nj.get(k) or 0) != (j.get(k) or 0) for k in RELAY_COMMANDS):
+                self.relay_command = True
         if ("state" in fields and fields["state"] != j["state"]) or \
            ("desired" in fields and fields["desired"] != j["desired"]):
             self.outbox(nj["session_id"], "job_change", {
