@@ -1,12 +1,14 @@
 name: test
 on:
   push:
+    branches: [main]      # a branch is tested by its pull request; without one, start this by hand
+    tags: ["**"]
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 defaults:
   run:
